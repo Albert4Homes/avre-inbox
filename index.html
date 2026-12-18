@@ -82,6 +82,15 @@ header .brand{font-weight:800;font-size:19px}
 #ecancel{background:var(--in);color:var(--ink)}#esave{background:var(--acc);color:#fff}
 </style></head>
 <body>
+<dialog id="accessDialog" aria-labelledby="accessTitle" style="width:min(22rem,85vw);border:0;border-radius:16px;padding:1.5rem;background:#f8fafc;color:#182332;box-shadow:0 20px 60px #0003">
+  <form id="accessForm" autocomplete="off" style="display:grid;gap:1rem">
+    <strong id="accessTitle" style="font-size:1.2rem">AVRE Inbox</strong>
+    <label for="accessValue">Inbox access key</label>
+    <input id="accessValue" required type="password" autocomplete="off" autocapitalize="none" spellcheck="false" style="padding:12px;border:1px solid #a5b4c4;border-radius:8px;font:inherit;width:100%;box-sizing:border-box">
+    <small id="accessMessage" aria-live="polite">The key stays in this tab until you reload or close it.</small>
+    <button type="submit" style="background:#172d45;color:white;border:0;border-radius:8px;padding:12px;cursor:pointer;font:inherit">Open Inbox</button>
+  </form>
+</dialog>
 <div id='app'>
   <header>
     <span class='back' id='back'>&#8249;</span>
@@ -109,15 +118,30 @@ header .brand{font-weight:800;font-size:19px}
 <div id='toast'></div>
 <script>
 const API='https://ppqxqrfoyguwtuzlbsfb.supabase.co/functions/v1/inbox';
-let KEY=localStorage.getItem('avre_inbox_key')||'';
+let KEY='';
 let CUR=null,CURP='',CURTAGS=[],editTags=[],timer=null,pending=[],convsRaw=[],convMap={},FILTER='all',SEARCH='',listSig='',threadSig='';
 const q=id=>document.getElementById(id);
 const pad=n=>String(n).padStart(2,'0');
 const toIso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 function toast(m){const t=q('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('on'),3000);}
-function ensureKey(){if(!KEY){KEY=prompt('Enter AVRE inbox access key')||'';if(KEY)localStorage.setItem('avre_inbox_key',KEY);}}
-function api(qs){return fetch(API+'?'+qs,{headers:{'x-inbox-key':KEY}}).then(r=>{if(r.status===401){localStorage.removeItem('avre_inbox_key');KEY='';toast('Wrong key - reload the page');return null;}return r.json();}).catch(()=>{toast('Connection issue - retrying');return null;});}
-function post(qs,body){return fetch(API+'?'+qs,{method:'POST',headers:{'x-inbox-key':KEY},body:JSON.stringify(body)}).then(r=>r.json()).catch(()=>({error:'network'}));}
+function ensureKey(){
+  if(KEY)return true;
+  const dialog=q('accessDialog');
+  if(!dialog.open){dialog.showModal();q('accessValue').focus();}
+  return false;
+}
+function checkedReply(r){
+  if(r.status===401||r.status===403){
+    KEY='';
+    q('accessMessage').textContent='That key was not accepted. Please try again.';
+    ensureKey();
+    return false;
+  }
+  if(r.ok){try{localStorage.removeItem('avre_inbox_key');}catch{}}
+  return true;
+}
+function api(qs){if(!ensureKey())return Promise.resolve(null);return fetch(API+'?'+qs,{headers:{'x-inbox-key':KEY},cache:'no-store'}).then(r=>checkedReply(r)?r.json():null).catch(()=>{toast('Connection issue - retrying');return null;});}
+function post(qs,body){if(!ensureKey())return Promise.resolve({error:'Access required'});return fetch(API+'?'+qs,{method:'POST',headers:{'x-inbox-key':KEY},body:JSON.stringify(body)}).then(r=>checkedReply(r)?r.json():{error:'Access required'}).catch(()=>({error:'network'}));}
 function esc(t){return String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function safeUrl(u){try{const p=new URL(u,location.href).protocol;return (p==='https:'||p==='http:')?u:''}catch(e){return ''}}
 function linkify(e){return e.split(' ').map(w=>((w.startsWith('https://')||w.startsWith('http://'))&&safeUrl(w))?`<a href="${w}" target="_blank" rel="noopener">${w}</a>`:w).join(' ');}
@@ -139,11 +163,11 @@ function matchesFilter(c){if(FILTER==='all')return true;if(FILTER.indexOf('tag:'
 function buildFilterChips(){const set={};convsRaw.forEach(c=>(c.tags||[]).forEach(t=>set[t]=true));const tagList=Object.keys(set).sort();let h=`<div class='chip-f${FILTER==='all'?' on':''}' data-f='all'>All</div>`;tagList.forEach(t=>{h+=`<div class='chip-f${FILTER===('tag:'+t)?' on':''}' data-f='tag:${esc(t)}'>${esc(t)}</div>`;});h+=`<div class='chip-f${FILTER==='client'?' on':''}' data-f='client'>Clients</div><div class='chip-f${FILTER==='agent'?' on':''}' data-f='agent'>Agents</div><div class='chip-f${FILTER==='unknown'?' on':''}' data-f='unknown'>Unknown</div>`;q('chips').innerHTML=h;}
 function renderList(){const el=q('list');let items=convsRaw.filter(matchesFilter);if(SEARCH){const s=SEARCH.toLowerCase();items=items.filter(c=>(((c.label||'')+' '+(c.contact_pretty||'')+' '+(c.last_body||'')+' '+((c.tags||[]).join(' '))).toLowerCase()).includes(s));}if(!items.length){el.innerHTML=`<div class='empty'>${convsRaw.length?'No matches.':'No conversations yet.<br>Texts to (305) 928-7328 show up here.'}</div>`;return;}el.innerHTML=items.map(c=>`<div class='row' data-c='${esc(c.contact)}'>${avatarHtml(c.label,c.contact_pretty,50)}<div class='mid'><div class='top'><span class='nm'>${esc(c.label||c.contact_pretty)}</span>${contactBadges(c)}</div><div class='snip'>${esc(c.last_body)}</div></div><span class='tm'>${tshort(c.last_at)}</span></div>`).join('');}
 function showList(){CUR=null;if(timer)clearInterval(timer);threadSig='';q('thread').style.display='none';q('composer').style.display='none';q('pending').style.display='none';q('schedbar').style.display='none';q('list').style.display='block';q('tools').style.display='block';q('back').style.display='none';q('hava').style.display='none';q('editbtn').style.display='none';q('title').innerHTML=`<span class='brand'>AVRE Inbox</span>`;q('subtitle').textContent='';loadList(true);timer=setInterval(()=>loadList(false),7000);}
-function loadList(showSkel){ensureKey();if(showSkel&&!convsRaw.length)q('list').innerHTML=`<div class='skel'><div class='b' style='width:60%'></div><div class='b' style='width:80%'></div><div class='b' style='width:50%'></div></div>`;api('action=list').then(d=>{if(!d||!d.conversations)return;const sig=JSON.stringify(d.conversations.map(c=>[c.contact,c.label,c.kind,c.sub,c.last_body,c.last_at,c.tags]));if(sig===listSig)return;listSig=sig;convsRaw=d.conversations;convMap={};convsRaw.forEach(c=>convMap[c.contact]=c);buildFilterChips();renderList();});}
+function loadList(showSkel){if(!ensureKey())return;if(showSkel&&!convsRaw.length)q('list').innerHTML=`<div class='skel'><div class='b' style='width:60%'></div><div class='b' style='width:80%'></div><div class='b' style='width:50%'></div></div>`;api('action=list').then(d=>{if(!d||!d.conversations)return;const sig=JSON.stringify(d.conversations.map(c=>[c.contact,c.label,c.kind,c.sub,c.last_body,c.last_at,c.tags]));if(sig===listSig)return;listSig=sig;convsRaw=d.conversations;convMap={};convsRaw.forEach(c=>convMap[c.contact]=c);buildFilterChips();renderList();});}
 function setHeader(label,ph,kind,sub,tags){q('hava').style.display='flex';q('hava').style.background='hsl('+hue(label||ph||'x')+',50%,53%)';q('hava').textContent=initials(label||'')||'#';const b=(tags&&tags.length)?tagBadges(tags):badge(kind,sub);q('title').innerHTML=`${esc(label||ph||'Conversation')} ${b}`;let s=(label?ph:'')||'';if(kind==='customer'&&sub)s=(s?s+'  ·  ':'')+sub;q('subtitle').textContent=s;q('editbtn').style.display='inline';}
 function openThread(contact,label,kind,sub,ph){CUR=contact;CURP=ph||contact;CURTAGS=(convMap[contact]&&convMap[contact].tags)||[];pending=[];renderPending();threadSig='';q('list').style.display='none';q('tools').style.display='none';q('thread').style.display='flex';q('composer').style.display='flex';q('back').style.display='inline';q('thread').innerHTML='';setHeader(label,ph,kind,sub,CURTAGS);loadThread();if(timer)clearInterval(timer);timer=setInterval(loadThread,4000);}
 function renderThread(d){const el=q('thread');const atBottom=el.scrollHeight-el.scrollTop-el.clientHeight<80;const msgs=d.messages||[];let html='',lastDay='';msgs.forEach(x=>{const day=dsep(x.at);if(day&&day!==lastDay){html+=`<div class='daysep'>${esc(day)}</div>`;lastDay=day;}let inner='';(x.media||[]).forEach(m=>{inner+=mediaHtml(m);});if(x.body)inner+=linkify(esc(x.body));html+=`<div class='msg ${x.direction==='inbound'?'in':'out'}'>${inner}</div>`;const mt=metaLine(x);if(mt.t)html+=`<div class='msg-status ${mt.c}'>${esc(mt.t)}</div>`;});(d.scheduled||[]).forEach(s=>{let inner='';(s.media||[]).forEach(m=>{inner+=mediaHtml(m);});html+=`<div class='msg out sched'>&#128337; Scheduled ${esc(schedFmt(s.send_at))}<br>${inner}${linkify(esc(s.body||''))}<span class='cx' data-sid='${s.id}'>Cancel</span></div>`;});el.innerHTML=html;el.querySelectorAll('.cx').forEach(x=>x.onclick=()=>{post('action=cancel_scheduled',{id:parseInt(x.getAttribute('data-sid'),10)}).then(()=>{threadSig='';loadThread();});});if(atBottom)el.scrollTop=el.scrollHeight;}
-function loadThread(){ensureKey();api('action=thread&c='+encodeURIComponent(CUR)).then(d=>{if(!d)return;CURTAGS=d.tags||[];setHeader(d.label,d.contact_pretty,d.kind,d.sub,CURTAGS);const sig=JSON.stringify([(d.messages||[]).map(m=>[m.id,m.body,m.status,m.status_at,(m.media||[]).length]),(d.scheduled||[]).map(s=>[s.id,s.send_at,s.body]),d.tags||[]]);if(sig===threadSig)return;threadSig=sig;renderThread(d);});}
+function loadThread(){if(!ensureKey())return;api('action=thread&c='+encodeURIComponent(CUR)).then(d=>{if(!d)return;CURTAGS=d.tags||[];setHeader(d.label,d.contact_pretty,d.kind,d.sub,CURTAGS);const sig=JSON.stringify([(d.messages||[]).map(m=>[m.id,m.body,m.status,m.status_at,(m.media||[]).length]),(d.scheduled||[]).map(s=>[s.id,s.send_at,s.body]),d.tags||[]]);if(sig===threadSig)return;threadSig=sig;renderThread(d);});}
 function renderPending(){const p=q('pending');if(!pending.length){p.style.display='none';p.innerHTML='';return;}p.style.display='flex';p.innerHTML=pending.map((m,i)=>`<div class='chip'>${(m.type||'').includes('image')?`<img src='${m.url}'>`:'&#128206;'}<span class='nm'>${esc(m.name||'file')}</span><span class='x' data-i='${i}'>&times;</span></div>`).join('');p.querySelectorAll('.x').forEach(x=>{x.onclick=()=>{pending.splice(parseInt(x.getAttribute('data-i'),10),1);renderPending();};});}
 function doSend(){const t=q('inp').value.trim();if((!t&&!pending.length)||!CUR)return;const urls=pending.map(m=>m.url);const body=t;q('inp').value='';q('inp').style.height='42px';const el=q('thread');const b=document.createElement('div');b.className='msg out';b.style.opacity='.55';let h='';pending.forEach(m=>{h+=(m.type||'').includes('image')?`<img src='${m.url}'>`:('&#128206; '+esc(m.name||'file'));});if(body)h+=esc(body);b.innerHTML=h;el.appendChild(b);el.scrollTop=el.scrollHeight;pending=[];renderPending();post('action=send',{to:CUR,body:body,mediaUrls:urls}).then(d=>{threadSig='';loadThread();if(d&&d.error)toast('Send failed: '+d.error);});}
 function onFiles(ev){const files=ev.target.files;if(!files)return;Array.prototype.forEach.call(files,f=>{const rd=new FileReader();rd.onload=()=>{const b64=(rd.result+'').split(',')[1];post('action=upload',{name:f.name,contentType:f.type,dataBase64:b64}).then(d=>{if(d&&d.url){pending.push({url:d.url,name:f.name,type:f.type});renderPending();}else toast('Upload failed');});};rd.readAsDataURL(f);});ev.target.value='';}
@@ -165,7 +189,16 @@ q('chips').addEventListener('click',e=>{const ch=e.target.closest('.chip-f');if(
 q('inp').addEventListener('input',function(){this.style.height='42px';this.style.height=Math.min(this.scrollHeight,120)+'px';});
 q('inp').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();doSend();}});
 const params=new URLSearchParams(location.search);const c=params.get('c');
+q('accessDialog').addEventListener('cancel',e=>e.preventDefault());
+q('accessForm').addEventListener('submit',e=>{
+  e.preventDefault();
+  const field=q('accessValue');
+  KEY=field.value.trim();
+  field.value='';
+  if(!KEY)return;
+  q('accessDialog').close();
+  if(CUR)loadThread();else if(!timer&&c)openThread(c,null,'unknown',null,null);else showList();
+});
 ensureKey();
-if(c)openThread(c,null,'unknown',null,null);else showList();
 </script>
 </body></html>
